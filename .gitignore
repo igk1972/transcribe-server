@@ -1,4 +1,4 @@
-target/
-test-model/
+/target/
+/test-model/
 .env
 *.log

@@ -1,0 +1,26 @@
+name: Test model
+description: Downloads a small pinned speech model and points TRANSCRIBE_TEST_MODEL at it.
+
+runs:
+  using: composite
+  steps:
+    - id: cache
+      uses: actions/cache@v6
+      with:
+        path: test-model
+        key: whisper-tiny-Q8_0-325b9c79
+        enableCrossOsArchive: true
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        URL: https://huggingface.co/handy-computer/whisper-tiny-gguf/resolve/1bd61cda36bbd22c88fc5a33842498a6e1d30f45/whisper-tiny-Q8_0.gguf
+        SHA256: 325b9c7997cd1eff81ef709d55766565e71be696130cc3a3d444713798706834
+      run: |
+        mkdir -p test-model
+        curl -fsSL --retry 5 --retry-all-errors -o test-model/model.gguf "$URL"
+        if command -v sha256sum > /dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
+        echo "$SHA256  test-model/model.gguf" | $sum -c -
+    - shell: bash
+      env:
+        WORKSPACE: ${{ github.workspace }}
+      run: echo "TRANSCRIBE_TEST_MODEL=$WORKSPACE/test-model/model.gguf" >> "$GITHUB_ENV"

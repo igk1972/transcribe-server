@@ -1,0 +1,175 @@
+mod audio;
+
+use std::{
+    env,
+    error::Error,
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+    time::Instant,
+};
+
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Multipart, State},
+    http::StatusCode,
+    routing::{get, post},
+};
+use serde_json::{Value, json};
+use tokio::{
+    net::TcpListener,
+    signal::unix::{SignalKind, signal},
+    task::spawn_blocking,
+};
+use transcribe_cpp::{Model, RunOptions, Session};
+
+const DEFAULT_PORT: u16 = 18765;
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+/// The engine rejects clips this short; they hold no speech.
+const MIN_SAMPLES: usize = audio::SAMPLE_RATE as usize / 10;
+
+struct Server {
+    session: Mutex<Session>,
+    model_id: String,
+    keep_period: bool,
+}
+
+type ApiError = (StatusCode, Json<Value>);
+
+fn api_error(status: StatusCode, message: impl ToString) -> ApiError {
+    let message = message.to_string();
+    eprintln!("failed: {message}");
+    (status, Json(json!({ "error": { "message": message } })))
+}
+
+fn bad_request(message: impl ToString) -> ApiError {
+    api_error(StatusCode::BAD_REQUEST, message)
+}
+
+/// Drops a single final period; an ellipsis stays.
+fn drop_final_period(text: &str) -> &str {
+    match text.strip_suffix('.') {
+        Some(rest) if !rest.ends_with('.') => rest,
+        _ => text,
+    }
+}
+
+impl Server {
+    fn transcribe(&self, pcm: &[f32]) -> transcribe_cpp::Result<String> {
+        if pcm.len() < MIN_SAMPLES {
+            return Ok(String::new());
+        }
+        let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        let transcript = session.run(pcm, &RunOptions::default())?;
+        let text = transcript.text.trim();
+        let text = if self.keep_period {
+            text
+        } else {
+            drop_final_period(text)
+        };
+        Ok(text.to_owned())
+    }
+}
+
+async fn transcriptions(
+    State(server): State<Arc<Server>>,
+    mut form: Multipart,
+) -> Result<Json<Value>, ApiError> {
+    let started = Instant::now();
+    let mut file = None;
+    while let Some(field) = form
+        .next_field()
+        .await
+        .map_err(|e| api_error(e.status(), e.body_text()))?
+    {
+        if field.name() == Some("file") {
+            file = Some(
+                field
+                    .bytes()
+                    .await
+                    .map_err(|e| api_error(e.status(), e.body_text()))?,
+            );
+        }
+    }
+    let file = file.ok_or_else(|| bad_request("the file field is missing"))?;
+    let pcm = audio::decode_wav(&file).map_err(bad_request)?;
+    let seconds = pcm.len() as f32 / audio::SAMPLE_RATE as f32;
+
+    let text = spawn_blocking(move || server.transcribe(&pcm))
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    println!(
+        "ok: {seconds:.1}s audio in {}ms",
+        started.elapsed().as_millis()
+    );
+    Ok(Json(json!({ "text": text })))
+}
+
+async fn models(State(server): State<Arc<Server>>) -> Json<Value> {
+    Json(json!({ "object": "list", "data": [{ "id": server.model_id, "object": "model" }] }))
+}
+
+async fn shutdown_signal() {
+    let mut terminate = signal(SignalKind::terminate()).expect("install the SIGTERM handler");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate.recv() => {}
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn Error>> {
+    if let Err(e) = dotenvy::dotenv()
+        && !e.not_found()
+    {
+        return Err(format!("cannot read .env: {e}").into());
+    }
+    let path = env::var_os("TRANSCRIBE_SERVER_MODEL")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .ok_or("TRANSCRIBE_SERVER_MODEL is not set: put the path to a GGUF model in .env")?;
+    let port = env::var("TRANSCRIBE_SERVER_PORT").map_or(Ok(DEFAULT_PORT), |port| port.parse())?;
+    let keep_period = env::var("TRANSCRIBE_SERVER_KEEP_PERIOD").is_ok_and(|value| value == "1");
+
+    // Before the model: a taken port should fail at once.
+    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
+
+    // Engine output goes to the `log` crate, which has no logger here.
+    transcribe_cpp::init_logging();
+    let model = Model::load(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let server = Arc::new(Server {
+        session: Mutex::new(model.session()?),
+        model_id: model.variant(),
+        keep_period,
+    });
+    // The first run compiles GPU shaders; do it before a request has to wait for it.
+    server.transcribe(&vec![0.0; audio::SAMPLE_RATE as usize])?;
+
+    let app = Router::new()
+        .route("/v1/audio/transcriptions", post(transcriptions))
+        .route("/v1/models", get(models))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .with_state(server);
+    println!(
+        "{} on {}, http://127.0.0.1:{port}/v1",
+        model.variant(),
+        model.backend()
+    );
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drop_final_period;
+
+    #[test]
+    fn drops_only_a_single_final_period() {
+        assert_eq!(drop_final_period("Да. Нет."), "Да. Нет");
+        assert_eq!(drop_final_period("Ну..."), "Ну...");
+        assert_eq!(drop_final_period("Правда?"), "Правда?");
+        assert_eq!(drop_final_period(""), "");
+    }
+}

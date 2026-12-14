@@ -32,3 +32,25 @@ period is dropped from the text. `GET /v1/models` names the loaded model.
 
 In Orca: Settings → Voice → model "OpenAI-compatible", base URL
 `http://127.0.0.1:18765/v1`, any model name, no key.
+
+## Start at login (macOS)
+
+The agent runs a copy outside `~/Downloads`, which macOS guards from background
+programs. Paths in the plist are absolute: edit them for another user.
+
+```sh
+mkdir -p ~/.config/transcribe-server
+cp .env.example ~/.config/transcribe-server/.env   # then set TRANSCRIBE_SERVER_MODEL
+install -m 755 target/release/transcribe-server ~/.local/bin/
+cp launchd/one.igk.transcribe-server.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/one.igk.transcribe-server.plist
+```
+
+After a rebuild, `install` again; after that or a settings change, restart:
+
+```sh
+launchctl kickstart -k gui/$(id -u)/one.igk.transcribe-server
+```
+
+Stop and disable: `launchctl bootout gui/$(id -u)/one.igk.transcribe-server`.
+Log: `~/Library/Logs/transcribe-server.log`.

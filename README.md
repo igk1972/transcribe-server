@@ -4,6 +4,26 @@ OpenAI-compatible transcription endpoint on localhost for any speech-to-text
 GGUF that transcribe.cpp 0.6.0 loads. Used with GigaAM-v4 for Orca's voice
 dictation.
 
+## Install
+
+Take a package from the Releases page, copy `.env.example` to `.env` next to the
+binary, set `TRANSCRIBE_SERVER_MODEL` and run `transcribe-server` from there.
+
+| Package | Runs on | Compute |
+| --- | --- | --- |
+| `macos-arm64` | macOS 11+, Apple silicon | Metal |
+| `macos-x64` | macOS 10.15+, Intel | CPU |
+| `linux-x64` | glibc 2.35+, CPU with AVX2 | CPU |
+| `linux-x64-vulkan` | glibc 2.39+, CPU with AVX2, Vulkan loader | Vulkan |
+| `linux-arm64` | glibc 2.35+, ARMv8.2 with dot product (not Raspberry Pi 4) | CPU |
+| `windows-x64` | CPU with AVX2 | CPU |
+| `windows-x64-vulkan` | CPU with AVX2, GPU driver with Vulkan | Vulkan |
+
+The macOS binaries are not notarized. If macOS refuses a downloaded one, run
+`xattr -d com.apple.quarantine transcribe-server`.
+
+## Build
+
 ```sh
 cp .env.example .env   # then set TRANSCRIBE_SERVER_MODEL
 cargo build --release
@@ -11,7 +31,24 @@ cargo build --release
 ```
 
 The first build compiles transcribe.cpp from source, so it needs CMake and a C++
-toolchain.
+toolchain. `--features vulkan` adds the Vulkan backend and needs the Vulkan SDK.
+On Linux and Windows the result is tuned to the CPU it was built on; set
+`TRANSCRIBE_CMAKE_ARGS=-DGGML_NATIVE=OFF` for a binary to move elsewhere.
+
+## Test
+
+```sh
+cargo test
+TRANSCRIBE_TEST_MODEL=/path/to/model.gguf cargo test --release -- --include-ignored
+```
+
+The second form also runs the server with a real model, which must know English.
+
+## Release
+
+Set `version` in `Cargo.toml`, commit, then push the tag `v<version>`. The Release
+workflow builds and tests every package, then publishes them with checksums. Run
+it by hand from the Actions page to build without publishing.
 
 ## Settings
 
@@ -36,13 +73,13 @@ In Orca: Settings → Voice → model "OpenAI-compatible", base URL
 ## Start at login (macOS)
 
 The agent runs a copy outside `~/Downloads`, which macOS guards from background
-programs. Paths in the plist are absolute: edit them for another user.
+programs.
 
 ```sh
 mkdir -p ~/.config/transcribe-server
 cp .env.example ~/.config/transcribe-server/.env   # then set TRANSCRIBE_SERVER_MODEL
 install -m 755 target/release/transcribe-server ~/.local/bin/
-cp launchd/one.igk.transcribe-server.plist ~/Library/LaunchAgents/
+sed "s|__HOME__|$HOME|g" launchd/one.igk.transcribe-server.plist > ~/Library/LaunchAgents/one.igk.transcribe-server.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/one.igk.transcribe-server.plist
 ```
 

@@ -15,11 +15,7 @@ use axum::{
     routing::{get, post},
 };
 use serde_json::{Value, json};
-use tokio::{
-    net::TcpListener,
-    signal::unix::{SignalKind, signal},
-    task::spawn_blocking,
-};
+use tokio::{net::TcpListener, task::spawn_blocking};
 use transcribe_cpp::{Model, RunOptions, Session};
 
 const DEFAULT_PORT: u16 = 18765;
@@ -109,7 +105,10 @@ async fn models(State(server): State<Arc<Server>>) -> Json<Value> {
     Json(json!({ "object": "list", "data": [{ "id": server.model_id, "object": "model" }] }))
 }
 
+#[cfg(unix)]
 async fn shutdown_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+
     let mut terminate = signal(SignalKind::terminate()).expect("install the SIGTERM handler");
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
@@ -117,8 +116,21 @@ async fn shutdown_signal() {
     }
 }
 
+#[cfg(not(unix))]
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
+    match env::args().nth(1).as_deref() {
+        None => {}
+        Some("--version" | "-V") => {
+            println!("transcribe-server {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some(arg) => return Err(format!("unknown argument {arg}; settings come from .env").into()),
+    }
     if let Err(e) = dotenvy::dotenv()
         && !e.not_found()
     {
@@ -128,11 +140,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
         .ok_or("TRANSCRIBE_SERVER_MODEL is not set: put the path to a GGUF model in .env")?;
-    let port = env::var("TRANSCRIBE_SERVER_PORT").map_or(Ok(DEFAULT_PORT), |port| port.parse())?;
+    let port = env::var("TRANSCRIBE_SERVER_PORT")
+        .map_or(Ok(DEFAULT_PORT), |port| port.parse())
+        .map_err(|e| format!("TRANSCRIBE_SERVER_PORT: {e}"))?;
     let keep_period = env::var("TRANSCRIBE_SERVER_KEEP_PERIOD").is_ok_and(|value| value == "1");
 
     // Before the model: a taken port should fail at once.
-    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
 
     // Engine output goes to the `log` crate, which has no logger here.
     transcribe_cpp::init_logging();

@@ -19,9 +19,19 @@ fn link_clang_runtime() {
     );
 }
 
+/// The engine links `vulkan-1.lib` by name only; the SDK keeps it in its own directory.
+fn find_vulkan_sdk() {
+    println!("cargo::rerun-if-env-changed=VULKAN_SDK");
+    if let Ok(sdk) = env::var("VULKAN_SDK") {
+        println!("cargo::rustc-link-search=native={sdk}/Lib");
+    }
+}
+
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        link_clang_runtime();
+    match env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("macos") => link_clang_runtime(),
+        Ok("windows") if env::var_os("CARGO_FEATURE_VULKAN").is_some() => find_vulkan_sdk(),
+        _ => {}
     }
 }

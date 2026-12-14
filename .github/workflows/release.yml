@@ -14,7 +14,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Windows binaries must not depend on the Visual C++ redistributable.
+  # Windows binaries must not depend on the Visual C++ redistributable. The C++ side
+  # needs the same choice: CMAKE_MSVC_RUNTIME_LIBRARY below.
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
 
 jobs:
@@ -76,12 +77,12 @@ jobs:
           - name: windows-x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
-            cmake_args: -DGGML_NATIVE=OFF
+            cmake_args: -DGGML_NATIVE=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
           - name: windows-x64-vulkan
             os: windows-latest
             target: x86_64-pc-windows-msvc
             features: --features vulkan
-            cmake_args: -DGGML_NATIVE=OFF
+            cmake_args: -DGGML_NATIVE=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
     runs-on: ${{ matrix.os }}
     env:
       TRANSCRIBE_CMAKE_ARGS: ${{ matrix.cmake_args }}

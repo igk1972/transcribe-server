@@ -1,8 +1,16 @@
 [package]
 name = "transcribe-server"
 version = "0.1.0"
+description = "OpenAI-compatible transcription endpoint on localhost, backed by transcribe.cpp"
 edition = "2024"
+rust-version = "1.88"
+license = "MIT"
 publish = false
+
+[features]
+default = ["metal"]
+metal = ["transcribe-cpp/metal"]
+vulkan = ["transcribe-cpp/vulkan"]
 
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "multipart", "tokio"] }
@@ -10,7 +18,7 @@ dotenvy = "0.15.7"
 hound = "3.5.1"
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", features = ["macros", "net", "rt", "signal"] }
-transcribe-cpp = "0.6.0"
+transcribe-cpp = { version = "0.6.0", default-features = false }
 
 [profile.release]
 lto = "thin"

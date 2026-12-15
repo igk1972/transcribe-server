@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>transcribe-server</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%2316324f'/%3E%3Cpath d='M4 6.5v3M8 3.5v9M12 5.5v5' stroke='%23f4bd3a' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+:root {
+  --ground: #e9eef1;
+  --ink: #12263a;
+  --quiet: #4d6375;
+  --line: #c6d1d9;
+  --sea: #16324f;
+  --foam: #dce8f0;
+  --amber: #f4bd3a;
+  --coral: #ff7a66;
+  --problem: #a8281a;
+  --edge: clamp(1.25rem, 6vw, 5rem);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #0f1c29;
+    --ink: #e4ecf2;
+    --quiet: #9db1c1;
+    --line: #2b4054;
+    --sea: #1c3f61;
+    --problem: #ff9c8c;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--ground);
+  color: var(--ink);
+  font: 1rem/1.5 ui-rounded, "SF Pro Rounded", system-ui, "Segoe UI", Roboto, sans-serif;
+}
+button {
+  font: inherit;
+  font-weight: 600;
+  border: 0;
+  cursor: pointer;
+}
+:focus-visible { outline: 3px solid var(--amber); outline-offset: 3px; }
+
+.stage {
+  background: var(--sea);
+  color: var(--foam);
+  padding: clamp(1.75rem, 5vh, 3.5rem) 0 clamp(1.5rem, 4vh, 2.5rem);
+}
+.stage > :not(canvas) { margin-inline: var(--edge); }
+h1 {
+  margin-block: 0;
+  max-width: 18em;
+  font-size: clamp(1.6rem, 4.5vw, 2.6rem);
+  font-weight: 600;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+canvas { display: block; width: 100%; height: clamp(7rem, 24vh, 13rem); margin-block: 1rem; }
+.stage.dropping { box-shadow: inset 0 0 0 6px var(--amber); }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; }
+.record {
+  min-height: 3.5rem;
+  padding: 0 1.75rem;
+  border-radius: 2rem;
+  background: var(--amber);
+  color: #12263a;
+  font-size: 1.15rem;
+}
+.recording .record { background: var(--coral); }
+.file { min-height: 3.5rem; padding: 0 .25rem; background: none; color: inherit; text-decoration: underline; text-underline-offset: .3em; }
+.clock { font-size: 1.5rem; font-variant-numeric: tabular-nums; }
+.note { margin-block: 1rem 0; max-width: 38rem; }
+
+main { flex: 1; padding: 0 var(--edge); }
+ol { list-style: none; margin: 0; padding: 0; max-width: 52rem; }
+li { padding: 1.75rem 0; }
+li + li { border-top: 1px solid var(--line); }
+.text {
+  margin: 0 0 .5rem;
+  font-size: 1.35rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.waiting .text, .silent .text { color: var(--quiet); }
+.failed .text { color: var(--problem); font-size: 1.1rem; }
+.about { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1.25rem; color: var(--quiet); overflow-wrap: anywhere; }
+.copy {
+  display: inline-grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  margin: -.25rem 0 -.25rem -.4rem;
+  padding: 0;
+  border-radius: .5rem;
+  background: none;
+  color: var(--quiet);
+  vertical-align: middle;
+}
+.copy:hover { background: var(--line); color: var(--ink); }
+.copy svg { width: 1.15rem; height: 1.15rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#copy-api { margin-left: 0; }
+
+footer { padding: 1.5rem var(--edge); color: var(--quiet); font-size: .95rem; }
+footer p { margin: 0; overflow-wrap: anywhere; }
+footer b { color: var(--ink); font-weight: 600; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .waiting .text { animation: breathe 1.6s ease-in-out infinite alternate; }
+  @keyframes breathe { to { opacity: .45; } }
+}
+</style>
+</head>
+<body>
+<section class="stage">
+  <h1 data-t="title"></h1>
+  <canvas aria-hidden="true"></canvas>
+  <div class="controls">
+    <button class="record" type="button"></button>
+    <button class="file" type="button" data-t="choose"></button>
+    <span class="clock" role="timer" hidden></span>
+    <input type="file" accept="audio/*,video/*" multiple hidden>
+  </div>
+  <p class="note" role="alert" hidden></p>
+</section>
+<main><ol aria-live="polite"></ol></main>
+<footer>
+  <p><span data-t="model"></span> <b id="model"></b></p>
+  <p><span data-t="api"></span> <b id="api"></b> <button class="copy" type="button" id="copy-api"></button></p>
+</footer>
+<script>
+"use strict";
+
+const TEXTS = {
+  en: {
+    title: "Record speech or drop an audio file here",
+    record: "Record", stop: "Stop", choose: "Choose a file",
+    copy: "Copy", copied: "Copied",
+    recording: "Recording", waiting: "Transcribing…", silent: "No speech heard",
+    took: (audio, work) => `${audio} of audio in ${work}`,
+    model: "Model:", api: "Address for other apps:",
+    insecure: "The browser allows the microphone only on localhost or over HTTPS. Files work here too.",
+    denied: "The browser has no access to the microphone. Allow it in the site settings and press Record again.",
+    noMicrophone: "No microphone found. Connect one or choose a file.",
+    unreadable: "The browser cannot read this file as audio. Try MP3, M4A or WAV.",
+    tooLong: "This recording is too long. The limit is 34 minutes.",
+    offline: "The server does not respond. Check that it is running.",
+  },
+  ru: {
+    title: "Запишите речь или перетащите сюда аудиофайл",
+    record: "Записать", stop: "Остановить", choose: "Выбрать файл",
+    copy: "Скопировать", copied: "Скопировано",
+    recording: "Запись", waiting: "Распознаю…", silent: "Речи не слышно",
+    took: (audio, work) => `${audio} звука за ${work}`,
+    model: "Модель:", api: "Адрес для других программ:",
+    insecure: "Браузер даёт доступ к микрофону только на localhost или по HTTPS. Файлы работают и здесь.",
+    denied: "У браузера нет доступа к микрофону. Разрешите его в настройках сайта и снова нажмите «Записать».",
+    noMicrophone: "Микрофон не найден. Подключите его или выберите файл.",
+    unreadable: "Браузер не может прочитать звук из этого файла. Попробуйте MP3, M4A или WAV.",
+    tooLong: "Запись слишком длинная. Предел — 34 минуты.",
+    offline: "Сервер не отвечает. Проверьте, что он запущен.",
+  },
+  fr: {
+    title: "Enregistrez-vous ou déposez un fichier audio ici",
+    record: "Enregistrer", stop: "Arrêter", choose: "Choisir un fichier",
+    copy: "Copier", copied: "Copié",
+    recording: "Enregistrement", waiting: "Transcription…", silent: "Aucune parole détectée",
+    took: (audio, work) => `${audio} d’audio en ${work}`,
+    model: "Modèle :", api: "Adresse pour les autres applications :",
+    insecure: "Le navigateur n’autorise le micro que sur localhost ou en HTTPS. Les fichiers fonctionnent ici aussi.",
+    denied: "Le navigateur n’a pas accès au micro. Autorisez-le dans les réglages du site, puis appuyez de nouveau sur « Enregistrer ».",
+    noMicrophone: "Aucun micro trouvé. Branchez-en un ou choisissez un fichier.",
+    unreadable: "Le navigateur ne peut pas lire l’audio de ce fichier. Essayez un fichier MP3, M4A ou WAV.",
+    tooLong: "Cet enregistrement est trop long. La limite est de 34 minutes.",
+    offline: "Le serveur ne répond pas. Vérifiez qu’il est lancé.",
+  },
+};
+const language = navigator.languages.map((tag) => tag.slice(0, 2).toLowerCase()).find((code) => code in TEXTS) ?? "en";
+const t = TEXTS[language];
+
+const RATE = 16000;
+const MAX_SECONDS = 34 * 60;
+// Relative, so the page also works behind a proxy that adds a path.
+const API = new URL("v1", location.href).href;
+
+const $ = (selector) => document.querySelector(selector);
+const stage = $(".stage"), canvas = $("canvas"), recordButton = $(".record");
+const clock = $(".clock"), note = $(".note"), input = $("input"), list = $("ol");
+
+document.documentElement.lang = language;
+for (const element of document.querySelectorAll("[data-t]")) element.textContent = t[element.dataset.t];
+recordButton.textContent = t.record;
+$("#api").textContent = API;
+
+function say(message) {
+  note.textContent = message ?? "";
+  note.hidden = !message;
+}
+
+// --- Sound picture
+
+const BAR = 4, GAP = 4;
+let levels = [];
+
+function draw() {
+  const scale = devicePixelRatio, { clientWidth: width, clientHeight: height } = canvas;
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const pen = canvas.getContext("2d");
+  pen.scale(scale, scale);
+  const styles = getComputedStyle(document.documentElement);
+  const count = barCount();
+  const shown = levels.slice(-count);
+  for (let i = 0; i < count; i++) {
+    const level = shown[i - (count - shown.length)] ?? 0;
+    const bar = Math.max(BAR, level * height);
+    pen.fillStyle = styles.getPropertyValue(level > 0.02 ? "--amber" : "--foam");
+    pen.globalAlpha = level > 0.02 ? 1 : 0.35;
+    pen.beginPath();
+    pen.roundRect(i * (BAR + GAP), (height - bar) / 2, BAR, bar, BAR / 2);
+    pen.fill();
+  }
+}
+const barCount = () => Math.ceil(canvas.clientWidth / (BAR + GAP));
+/** Speech is quiet next to full scale, so the curve lifts the low levels. */
+const toLevel = (peak) => Math.min(1, Math.sqrt(peak));
+
+function showWhole(samples) {
+  const count = barCount(), step = samples.length / count;
+  levels = Array.from({ length: count }, (_, i) => {
+    let peak = 0;
+    for (let j = Math.floor(i * step); j < (i + 1) * step; j += 4) peak = Math.max(peak, Math.abs(samples[j] ?? 0));
+    return toLevel(peak);
+  });
+  draw();
+}
+new ResizeObserver(draw).observe(canvas);
+
+// --- Sound to the server's format
+
+async function toSamples(blob) {
+  const data = await blob.arrayBuffer();
+  let sound;
+  try {
+    // Decoding also converts to the rate of the context.
+    sound = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(data);
+  } catch {
+    throw new Error(t.unreadable);
+  }
+  if (sound.duration > MAX_SECONDS) throw new Error(t.tooLong);
+  const mono = new Float32Array(sound.length);
+  for (let c = 0; c < sound.numberOfChannels; c++) {
+    const channel = sound.getChannelData(c);
+    for (let i = 0; i < mono.length; i++) mono[i] += channel[i] / sound.numberOfChannels;
+  }
+  return mono;
+}
+
+function toWav(samples) {
+  const view = new DataView(new ArrayBuffer(44 + samples.length * 2));
+  const tag = (at, text) => [...text].forEach((ch, i) => view.setUint8(at + i, ch.charCodeAt(0)));
+  tag(0, "RIFF");
+  view.setUint32(4, 36 + samples.length * 2, true);
+  tag(8, "WAVEfmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, RATE, true);
+  view.setUint32(28, RATE * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  tag(36, "data");
+  view.setUint32(40, samples.length * 2, true);
+  samples.forEach((s, i) => view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, s)) * 32767, true));
+  return new Blob([view], { type: "audio/wav" });
+}
+
+async function transcribe(samples) {
+  const form = new FormData();
+  form.append("file", toWav(samples), "audio.wav");
+  let response;
+  try {
+    response = await fetch(`${API}/audio/transcriptions`, { method: "POST", body: form });
+  } catch {
+    throw new Error(t.offline);
+  }
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error?.message ?? `HTTP ${response.status}`);
+  return body.text;
+}
+
+// --- Results
+
+function duration(value) {
+  const format = (number, unit, digits = 0) =>
+    new Intl.NumberFormat(language, { style: "unit", unit, maximumFractionDigits: digits }).format(number);
+  if (value < 9.95) return format(value, "second", 1);
+  const whole = Math.round(value), rest = whole % 60;
+  if (whole < 60) return format(whole, "second");
+  const minutes = format(Math.floor(whole / 60), "minute");
+  return rest ? `${minutes} ${format(rest, "second")}` : minutes;
+}
+
+const ICONS = {
+  copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5.5 15A1.5 1.5 0 0 1 4 13.5V6.5A2.5 2.5 0 0 1 6.5 4h7A1.5 1.5 0 0 1 15 5.5"/></svg>',
+  copied: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
+};
+function setIcon(button, name) {
+  button.innerHTML = ICONS[name];
+  button.title = t[name];
+  button.setAttribute("aria-label", t[name]);
+}
+
+/** The Clipboard API is missing on plain HTTP outside localhost. */
+async function copy(text, button) {
+  if (navigator.clipboard) {
+    await navigator.clipboard.writeText(text);
+  } else {
+    const area = document.createElement("textarea");
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+    button.focus();
+  }
+  setIcon(button, "copied");
+  setTimeout(() => setIcon(button, "copy"), 1500);
+}
+
+function addResult(name) {
+  const item = document.createElement("li");
+  const text = document.createElement("p");
+  const about = document.createElement("div");
+  const source = document.createElement("span");
+  item.className = "waiting";
+  text.className = "text";
+  about.className = "about";
+  text.textContent = t.waiting;
+  source.textContent = name;
+  about.append(source);
+  item.append(text, about);
+  list.prepend(item);
+  return {
+    done(result, audio, work) {
+      item.className = result ? "" : "silent";
+      text.textContent = result || t.silent;
+      const took = document.createElement("span");
+      took.textContent = t.took(duration(audio), duration(work));
+      about.append(took);
+      if (!result) return;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "copy";
+      setIcon(button, "copy");
+      button.onclick = () => copy(result, button);
+      about.prepend(button);
+    },
+    fail(message) {
+      item.className = "failed";
+      text.textContent = message;
+    },
+  };
+}
+
+// The server handles one recording at a time, so they wait here in order.
+let queue = Promise.resolve();
+function add(blob, name) {
+  const result = addResult(name);
+  queue = queue.then(async () => {
+    try {
+      const samples = await toSamples(blob);
+      if (!recorder) showWhole(samples);
+      const started = performance.now();
+      const text = await transcribe(samples);
+      result.done(text, samples.length / RATE, (performance.now() - started) / 1000);
+    } catch (error) {
+      result.fail(error.message);
+    }
+  });
+}
+
+// --- Microphone
+
+let recorder = null;
+
+async function record() {
+  say();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    say(error.name === "NotFoundError" ? t.noMicrophone : t.denied);
+    return;
+  }
+  const context = new AudioContext();
+  const meter = context.createAnalyser();
+  context.createMediaStreamSource(stream).connect(meter);
+  const wave = new Float32Array(meter.fftSize);
+  const chunks = [];
+  const started = performance.now();
+
+  recorder = new MediaRecorder(stream);
+  recorder.ondataavailable = (event) => chunks.push(event.data);
+  const tick = () => {
+    const passed = Math.floor((performance.now() - started) / 1000);
+    clock.textContent = `${Math.floor(passed / 60)}:${String(passed % 60).padStart(2, "0")}`;
+    meter.getFloatTimeDomainData(wave);
+    levels.push(toLevel(wave.reduce((peak, s) => Math.max(peak, Math.abs(s)), 0)));
+    levels = levels.slice(-barCount());
+    draw();
+    if (passed >= MAX_SECONDS - 1 && recorder?.state === "recording") recorder.stop();
+  };
+  const timer = setInterval(tick, 50);
+  recorder.onstop = () => {
+    clearInterval(timer);
+    stream.getTracks().forEach((track) => track.stop());
+    context.close();
+    const type = recorder.mimeType;
+    recorder = null;
+    stage.classList.remove("recording");
+    recordButton.textContent = t.record;
+    clock.hidden = true;
+    const time = new Date().toLocaleTimeString(language, { hour: "2-digit", minute: "2-digit" });
+    add(new Blob(chunks, { type }), `${t.recording} ${time}`);
+  };
+  levels = [];
+  tick();
+  recorder.start();
+  stage.classList.add("recording");
+  recordButton.textContent = t.stop;
+  clock.hidden = false;
+}
+
+recordButton.onclick = async () => {
+  if (recorder) {
+    recorder.stop();
+    return;
+  }
+  recordButton.disabled = true;
+  await record();
+  recordButton.disabled = false;
+  recordButton.focus();
+};
+if (!navigator.mediaDevices) {
+  recordButton.hidden = true;
+  say(t.insecure);
+}
+
+// --- Files
+
+const addFiles = (files) => [...files].forEach((file) => add(file, file.name));
+$(".file").onclick = () => input.click();
+input.onchange = () => {
+  addFiles(input.files);
+  input.value = "";
+};
+let depth = 0;
+const dropping = (change) => stage.classList.toggle("dropping", (depth += change) > 0);
+addEventListener("dragenter", () => dropping(1));
+addEventListener("dragleave", () => dropping(-1));
+addEventListener("dragover", (event) => event.preventDefault());
+addEventListener("drop", (event) => {
+  event.preventDefault();
+  dropping(-depth);
+  addFiles(event.dataTransfer.files);
+});
+
+setIcon($("#copy-api"), "copy");
+$("#copy-api").onclick = (event) => copy(API, event.currentTarget);
+fetch(`${API}/models`)
+  .then((response) => response.json())
+  .then((models) => { $("#model").textContent = models.data[0].id; })
+  .catch(() => say(t.offline));
+</script>
+</body>
+</html>

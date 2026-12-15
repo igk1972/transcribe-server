@@ -12,12 +12,14 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Multipart, State},
     http::StatusCode,
+    response::Html,
     routing::{get, post},
 };
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, task::spawn_blocking};
 use transcribe_cpp::{Model, RunOptions, Session};
 
+const PAGE: &str = include_str!("index.html");
 const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 18765;
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
@@ -177,12 +179,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     server.transcribe(&vec![0.0; audio::SAMPLE_RATE as usize])?;
 
     let app = Router::new()
+        .route("/", get(|| async { Html(PAGE) }))
         .route("/v1/audio/transcriptions", post(transcriptions))
         .route("/v1/models", get(models))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(server);
     println!(
-        "{} on {}, http://{address}/v1",
+        "{} on {}, http://{address}/",
         model.variant(),
         model.backend()
     );

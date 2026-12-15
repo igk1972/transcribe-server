@@ -183,6 +183,22 @@ fn keeps_the_final_period_when_asked() {
     assert!(text.ends_with('.'), "{text}");
 }
 
+#[test]
+#[ignore = "needs TRANSCRIBE_TEST_MODEL"]
+fn serves_the_page() {
+    let server = Server::start(&[]);
+    let root = server.base.strip_suffix("v1").unwrap();
+    let mut page = server.agent.get(root).call().unwrap();
+    assert_eq!(page.status(), 200);
+    assert_eq!(page.headers()["content-type"], "text/html; charset=utf-8");
+    assert!(
+        page.body_mut()
+            .read_to_string()
+            .unwrap()
+            .contains("<title>transcribe-server")
+    );
+}
+
 #[cfg(unix)]
 #[test]
 #[ignore = "needs TRANSCRIBE_TEST_MODEL"]

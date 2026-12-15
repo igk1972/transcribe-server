@@ -7,7 +7,8 @@ dictation.
 ## Install
 
 Take a package from the Releases page, copy `.env.example` to `.env` next to the
-binary, set `TRANSCRIBE_SERVER_MODEL` and run `transcribe-server` from there.
+binary, set `TRANSCRIBE_SERVER_MODEL` and run `transcribe-server` from there. Then
+open <http://127.0.0.1:18765/> to record speech or drop in an audio file.
 
 | Package | Runs on | Compute |
 | --- | --- | --- |
@@ -62,7 +63,9 @@ nearest parent that has one.
 | `TRANSCRIBE_SERVER_PORT`, then `PORT` | `18765` |
 | `TRANSCRIBE_SERVER_KEEP_PERIOD` | unset; `1` keeps the final period |
 
-The server has no password or HTTPS. `HOST=0.0.0.0` opens it to the whole network.
+The server has no password or HTTPS. `HOST=0.0.0.0` opens it to the whole network;
+browsers then allow the page's microphone only through an HTTPS proxy, files work
+either way.
 
 ## API
 

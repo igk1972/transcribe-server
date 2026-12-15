@@ -53,7 +53,7 @@ fn refuses_unknown_arguments() {
 #[test]
 fn requires_a_model() {
     let output = server(&workdir("no-model")).output().unwrap();
-    assert_fails_with(&output, "TRANSCRIBE_SERVER_MODEL is not set");
+    assert_fails_with(&output, "no model: pass --model");
 }
 
 #[test]
@@ -111,4 +111,21 @@ fn prefers_the_prefixed_host_and_port() {
         .output()
         .unwrap();
     assert_fails_with(&output, "no such model.gguf");
+}
+
+#[test]
+fn prefers_the_model_argument() {
+    let output = server(&workdir("model-argument"))
+        .args(["--model", "from argument.gguf"])
+        .env("TRANSCRIBE_SERVER_MODEL", "from environment.gguf")
+        .env("TRANSCRIBE_SERVER_PORT", "0")
+        .output()
+        .unwrap();
+    assert_fails_with(&output, "from argument.gguf");
+}
+
+#[test]
+fn refuses_a_model_argument_without_a_path() {
+    let output = server(&workdir("no-path")).arg("--model").output().unwrap();
+    assert_fails_with(&output, "--model needs a path");
 }

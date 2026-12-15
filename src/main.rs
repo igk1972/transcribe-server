@@ -20,6 +20,7 @@ use tokio::{net::TcpListener, task::spawn_blocking};
 use transcribe_cpp::{Model, RunOptions, Session};
 
 const PAGE: &str = include_str!("index.html");
+const USAGE: &str = "usage: transcribe-server [--model MODEL.gguf]";
 const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 18765;
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
@@ -137,23 +138,40 @@ async fn shutdown_signal() {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
-    match env::args().nth(1).as_deref() {
-        None => {}
-        Some("--version" | "-V") => {
-            println!("transcribe-server {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
+    let mut model_arg = None;
+    let mut args = env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--version" | "-V") => {
+                println!("transcribe-server {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            Some("--help" | "-h") => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            Some("--model") => {
+                let path = args.next().filter(|path| !path.is_empty());
+                model_arg = Some(path.ok_or_else(|| format!("--model needs a path ({USAGE})"))?);
+            }
+            _ => {
+                let arg = arg.display();
+                return Err(format!("unknown argument {arg} ({USAGE})").into());
+            }
         }
-        Some(arg) => return Err(format!("unknown argument {arg}; settings come from .env").into()),
     }
     if let Err(e) = dotenvy::dotenv()
         && !e.not_found()
     {
         return Err(format!("cannot read .env: {e}").into());
     }
-    let path = env::var_os("TRANSCRIBE_SERVER_MODEL")
+    let path = model_arg
+        .or_else(|| env::var_os("TRANSCRIBE_SERVER_MODEL"))
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
-        .ok_or("TRANSCRIBE_SERVER_MODEL is not set: put the path to a GGUF model in .env")?;
+        .ok_or_else(|| {
+            format!("no model: pass --model or set TRANSCRIBE_SERVER_MODEL in .env ({USAGE})")
+        })?;
     let host = address_setting("HOST").map_or_else(|| DEFAULT_HOST.to_owned(), |(_, host)| host);
     let port = match address_setting("PORT") {
         Some((name, port)) => port.parse().map_err(|e| format!("{name}: {e}"))?,

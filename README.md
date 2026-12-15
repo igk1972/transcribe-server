@@ -4,11 +4,34 @@ OpenAI-compatible transcription endpoint on localhost for any speech-to-text
 GGUF that transcribe.cpp 0.6.0 loads. Used with GigaAM-v4 for Orca's voice
 dictation.
 
-## Install
+## Quick start
 
-Take a package from the Releases page, copy `.env.example` to `.env` next to the
-binary, set `TRANSCRIBE_SERVER_MODEL` and run `transcribe-server` from there. Then
-open <http://127.0.0.1:18765/> to record speech or drop in an audio file.
+1. Take the [latest package](https://github.com/igk1972/transcribe-server/releases/latest)
+   for your system and unpack it.
+2. Download a model into the same folder:
+
+   | Model | Size | Languages | License |
+   | --- | --- | --- | --- |
+   | [GigaAM v4](https://huggingface.co/handy-computer/gigaam-v4-e2e-rnnt-gguf/resolve/main/gigaam-v4-e2e-rnnt-Q8_0.gguf) | 255 MB | Russian, English | MIT |
+   | [GigaAM Multilingual v2](https://huggingface.co/handy-computer/gigaam-multilingual-v2-e2e-rnnt-gguf/resolve/main/gigaam-multilingual-v2-e2e-rnnt-Q8_0.gguf) | 828 MB | 21, with Russian, English, French, Kazakh | MIT |
+   | [Parakeet TDT 0.6B v3](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf/resolve/main/parakeet-tdt-0.6b-v3-Q8_0.gguf) | 740 MB | 25 European | CC BY 4.0 |
+   | [Whisper large v3 turbo](https://huggingface.co/handy-computer/whisper-large-v3-turbo-gguf/resolve/main/whisper-large-v3-turbo-Q8_0.gguf) | 886 MB | about 100; the slowest here | MIT |
+
+3. Start the server in a terminal from that folder:
+
+   ```sh
+   ./transcribe-server --model gigaam-v4-e2e-rnnt-Q8_0.gguf
+   ```
+
+   On Windows: `.\transcribe-server.exe --model gigaam-v4-e2e-rnnt-Q8_0.gguf`
+4. Open <http://127.0.0.1:18765/> to record speech or drop in an audio file.
+
+The macOS binaries are not notarized. If macOS refuses a downloaded one, run
+`xattr -d com.apple.quarantine transcribe-server`.
+
+More models: [handy-computer on Hugging Face](https://huggingface.co/handy-computer).
+
+## Packages
 
 | Package | Runs on | Compute |
 | --- | --- | --- |
@@ -20,15 +43,11 @@ open <http://127.0.0.1:18765/> to record speech or drop in an audio file.
 | `windows-x64` | CPU with AVX2 | CPU |
 | `windows-x64-vulkan` | CPU with AVX2, GPU driver with Vulkan | Vulkan |
 
-The macOS binaries are not notarized. If macOS refuses a downloaded one, run
-`xattr -d com.apple.quarantine transcribe-server`.
-
 ## Build
 
 ```sh
-cp .env.example .env   # then set TRANSCRIBE_SERVER_MODEL
 cargo build --release
-./target/release/transcribe-server
+./target/release/transcribe-server --model /path/to/model.gguf
 ```
 
 The first build compiles transcribe.cpp from source, so it needs CMake and a C++
@@ -54,11 +73,12 @@ it by hand from the Actions page to build without publishing.
 ## Settings
 
 Read from the environment, then from `.env` in the working directory or the
-nearest parent that has one.
+nearest parent that has one; `.env.example` is a template. `--model` wins over
+`TRANSCRIBE_SERVER_MODEL`.
 
 | Variable | Default |
 | --- | --- |
-| `TRANSCRIBE_SERVER_MODEL` | none, required |
+| `TRANSCRIBE_SERVER_MODEL` | none, required without `--model` |
 | `TRANSCRIBE_SERVER_HOST`, then `HOST` | `127.0.0.1` |
 | `TRANSCRIBE_SERVER_PORT`, then `PORT` | `18765` |
 | `TRANSCRIBE_SERVER_KEEP_PERIOD` | unset; `1` keeps the final period |

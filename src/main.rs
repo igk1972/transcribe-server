@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use tokio::{net::TcpListener, task::spawn_blocking};
 use transcribe_cpp::{Model, RunOptions, Session};
 
+const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 18765;
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 /// The engine rejects clips this short; they hold no speech.
@@ -47,6 +48,17 @@ fn drop_final_period(text: &str) -> &str {
         Some(rest) if !rest.ends_with('.') => rest,
         _ => text,
     }
+}
+
+/// The prefixed name wins: some shells and tools set a plain `HOST` of their own.
+/// Returns the name that was found together with its value.
+fn address_setting(name: &'static str) -> Option<(String, String)> {
+    [format!("TRANSCRIBE_SERVER_{name}"), name.to_owned()]
+        .into_iter()
+        .find_map(|name| {
+            let value = env::var(&name).ok().filter(|value| !value.is_empty())?;
+            Some((name, value))
+        })
 }
 
 impl Server {
@@ -140,15 +152,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
         .ok_or("TRANSCRIBE_SERVER_MODEL is not set: put the path to a GGUF model in .env")?;
-    let port = env::var("TRANSCRIBE_SERVER_PORT")
-        .map_or(Ok(DEFAULT_PORT), |port| port.parse())
-        .map_err(|e| format!("TRANSCRIBE_SERVER_PORT: {e}"))?;
+    let host = address_setting("HOST").map_or_else(|| DEFAULT_HOST.to_owned(), |(_, host)| host);
+    let port = match address_setting("PORT") {
+        Some((name, port)) => port.parse().map_err(|e| format!("{name}: {e}"))?,
+        None => DEFAULT_PORT,
+    };
     let keep_period = env::var("TRANSCRIBE_SERVER_KEEP_PERIOD").is_ok_and(|value| value == "1");
 
     // Before the model: a taken port should fail at once.
-    let listener = TcpListener::bind(("127.0.0.1", port))
+    let listener = TcpListener::bind((host.as_str(), port))
         .await
-        .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
+        .map_err(|e| format!("cannot listen on {host}:{port}: {e}"))?;
+    let address = listener.local_addr()?;
 
     // Engine output goes to the `log` crate, which has no logger here.
     transcribe_cpp::init_logging();
@@ -167,7 +182,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(server);
     println!(
-        "{} on {}, http://127.0.0.1:{port}/v1",
+        "{} on {}, http://{address}/v1",
         model.variant(),
         model.backend()
     );

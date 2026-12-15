@@ -58,8 +58,11 @@ nearest parent that has one.
 | Variable | Default |
 | --- | --- |
 | `TRANSCRIBE_SERVER_MODEL` | none, required |
-| `TRANSCRIBE_SERVER_PORT` | `18765` |
+| `TRANSCRIBE_SERVER_HOST`, then `HOST` | `127.0.0.1` |
+| `TRANSCRIBE_SERVER_PORT`, then `PORT` | `18765` |
 | `TRANSCRIBE_SERVER_KEEP_PERIOD` | unset; `1` keeps the final period |
+
+The server has no password or HTTPS. `HOST=0.0.0.0` opens it to the whole network.
 
 ## API
 

@@ -18,9 +18,10 @@ fn workdir(name: &str) -> PathBuf {
 fn server(dir: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_transcribe-server"));
     command.current_dir(dir);
-    for name in ["MODEL", "PORT", "KEEP_PERIOD"] {
+    for name in ["MODEL", "HOST", "PORT", "KEEP_PERIOD"] {
         command.env_remove(format!("TRANSCRIBE_SERVER_{name}"));
     }
+    command.env_remove("HOST").env_remove("PORT");
     command
 }
 
@@ -85,4 +86,29 @@ fn refuses_a_taken_port() {
         .output()
         .unwrap();
     assert_fails_with(&output, "cannot listen on");
+}
+
+#[test]
+fn reads_the_plain_host_and_port() {
+    // 203.0.113.0/24 is reserved for documentation, so no machine has this address.
+    let output = server(&workdir("plain-names"))
+        .env("TRANSCRIBE_SERVER_MODEL", "model.gguf")
+        .env("HOST", "203.0.113.1")
+        .env("PORT", "8123")
+        .output()
+        .unwrap();
+    assert_fails_with(&output, "cannot listen on 203.0.113.1:8123");
+}
+
+#[test]
+fn prefers_the_prefixed_host_and_port() {
+    let output = server(&workdir("prefixed-names"))
+        .env("TRANSCRIBE_SERVER_MODEL", "no such model.gguf")
+        .env("TRANSCRIBE_SERVER_HOST", "127.0.0.1")
+        .env("TRANSCRIBE_SERVER_PORT", "0")
+        .env("HOST", "203.0.113.1")
+        .env("PORT", "99999")
+        .output()
+        .unwrap();
+    assert_fails_with(&output, "no such model.gguf");
 }

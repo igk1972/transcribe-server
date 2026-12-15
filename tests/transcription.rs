@@ -32,6 +32,7 @@ impl Server {
             .port();
         let process = Command::new(env!("CARGO_BIN_EXE_transcribe-server"))
             .env("TRANSCRIBE_SERVER_MODEL", model)
+            .env("TRANSCRIBE_SERVER_HOST", "127.0.0.1")
             .env("TRANSCRIBE_SERVER_PORT", port.to_string())
             .env("TRANSCRIBE_SERVER_KEEP_PERIOD", "0")
             .envs(settings.iter().copied())

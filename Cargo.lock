@@ -860,7 +860,7 @@ checksum = "7e7f97482b15eaef61f3233de7ddbf6b0fcef437e87df2f714408c4b79112d91"
 
 [[package]]
 name = "transcribe-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "dotenvy",

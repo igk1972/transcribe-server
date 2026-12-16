@@ -89,7 +89,7 @@ li + li { border-top: 1px solid var(--line); }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.waiting .text, .silent .text { color: var(--quiet); }
+.waiting .text, .silent .text, .unsure { color: var(--quiet); }
 .failed .text { color: var(--problem); font-size: 1.1rem; }
 .about { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1.25rem; color: var(--quiet); overflow-wrap: anywhere; }
 .copy {
@@ -144,6 +144,7 @@ const TEXTS = {
     record: "Record", stop: "Stop", choose: "Choose a file",
     copy: "Copy", copied: "Copied",
     recording: "Recording", waiting: "Transcribing…", silent: "No speech heard",
+    listening: "Listening…", later: "The text will appear when you stop",
     took: (audio, work) => `${audio} of audio in ${work}`,
     model: "Model:", api: "Address for other apps:",
     insecure: "The browser allows the microphone only on localhost or over HTTPS. Files work here too.",
@@ -158,6 +159,7 @@ const TEXTS = {
     record: "Записать", stop: "Остановить", choose: "Выбрать файл",
     copy: "Скопировать", copied: "Скопировано",
     recording: "Запись", waiting: "Распознаю…", silent: "Речи не слышно",
+    listening: "Слушаю…", later: "Текст появится после остановки",
     took: (audio, work) => `${audio} звука за ${work}`,
     model: "Модель:", api: "Адрес для других программ:",
     insecure: "Браузер даёт доступ к микрофону только на localhost или по HTTPS. Файлы работают и здесь.",
@@ -172,6 +174,7 @@ const TEXTS = {
     record: "Enregistrer", stop: "Arrêter", choose: "Choisir un fichier",
     copy: "Copier", copied: "Copié",
     recording: "Enregistrement", waiting: "Transcription…", silent: "Aucune parole détectée",
+    listening: "J’écoute…", later: "Le texte apparaîtra après l’arrêt",
     took: (audio, work) => `${audio} d’audio en ${work}`,
     model: "Modèle :", api: "Adresse pour les autres applications :",
     insecure: "Le navigateur n’autorise le micro que sur localhost ou en HTTPS. Les fichiers fonctionnent ici aussi.",
@@ -348,8 +351,25 @@ function addResult(name) {
   about.append(source);
   item.append(text, about);
   list.prepend(item);
+  let heard = "";
   return {
+    live(settled, unsure) {
+      heard = settled + unsure;
+      item.className = heard ? "" : "waiting";
+      // Screen readers get the finished text only, not every guess.
+      item.setAttribute("aria-live", "off");
+      const tail = document.createElement("span");
+      tail.className = "unsure";
+      tail.textContent = unsure;
+      text.replaceChildren(settled, tail);
+    },
+    wait(message) {
+      item.className = "waiting";
+      if (message === t.later) heard = "";
+      if (!heard) text.textContent = message;
+    },
     done(result, audio, work) {
+      item.removeAttribute("aria-live");
       item.className = result ? "" : "silent";
       text.textContent = result || t.silent;
       const took = document.createElement("span");
@@ -364,6 +384,12 @@ function addResult(name) {
       about.prepend(button);
     },
     fail(message) {
+      item.removeAttribute("aria-live");
+      if (heard) {
+        item.className = "";
+        say(message);
+        return;
+      }
       item.className = "failed";
       text.textContent = message;
     },
@@ -372,8 +398,7 @@ function addResult(name) {
 
 // The server handles one recording at a time, so they wait here in order.
 let queue = Promise.resolve();
-function add(blob, name) {
-  const result = addResult(name);
+function add(blob, name, result = addResult(name)) {
   queue = queue.then(async () => {
     try {
       const samples = await toSamples(blob);
@@ -385,6 +410,145 @@ function add(blob, name) {
       result.fail(error.message);
     }
   });
+}
+
+// --- Text while recording
+
+// The models need whole phrases, so the current phrase is sent again and again
+// as it grows. A pause settles it, and the next phrase starts from there.
+const BLOCKS = 20; // per second
+const PAUSE = BLOCKS;
+const LONGEST = 25 * BLOCKS;
+const EVERY_MS = 300;
+const TOO_SLOW_MS = 3000;
+
+const WORKLET = `registerProcessor("blocks", class extends AudioWorkletProcessor {
+  size = Math.round(sampleRate / ${BLOCKS});
+  block = new Float32Array(this.size);
+  filled = 0;
+  process([[channel]]) {
+    for (const sample of channel ?? []) {
+      this.block[this.filled++] = sample;
+      if (this.filled < this.size) continue;
+      this.port.postMessage(this.block, [this.block.buffer]);
+      this.block = new Float32Array(this.size);
+      this.filled = 0;
+    }
+    return true;
+  }
+});`;
+
+async function atServerRate(blocks, rate) {
+  const size = blocks[0].length, length = blocks.length * size;
+  const context = new OfflineAudioContext(1, Math.ceil(length * RATE / rate), RATE);
+  const buffer = context.createBuffer(1, length, rate);
+  blocks.forEach((block, i) => buffer.copyToChannel(block, 0, i * size));
+  const source = context.createBufferSource();
+  source.buffer = buffer;
+  source.connect(context.destination);
+  source.start();
+  return (await context.startRendering()).getChannelData(0);
+}
+
+/** The fifth loudest block, so that a click does not pass for speech. */
+const loudness = (volumes) => [...volumes].sort((a, b) => b - a)[4] ?? 0;
+
+/** How many blocks make up a finished phrase, or 0 while it goes on. */
+function phraseEnd(volumes) {
+  const loud = loudness(volumes);
+  let spoken = false, quiet = 0;
+  for (let i = 0; i < volumes.length; i++) {
+    spoken ||= volumes[i] > loud / 2;
+    quiet = volumes[i] < loud / 8 ? quiet + 1 : 0;
+    if (spoken && quiet >= PAUSE) return i + 1 - Math.floor(PAUSE / 2);
+  }
+  if (volumes.length < LONGEST) return 0;
+  // No pause for too long: cut at the quietest place of the second half.
+  let best = 0, least = Infinity;
+  for (let i = Math.floor(LONGEST / 2); i < LONGEST - 4; i++) {
+    const sum = volumes[i] + volumes[i + 1] + volumes[i + 2] + volumes[i + 3];
+    if (sum < least) [least, best] = [sum, i + 2];
+  }
+  return best;
+}
+
+/** The server drops the final period, so phrases need it back between them. */
+function join(before, after) {
+  if (!before || !after) return before + after;
+  return before + (/[\p{L}\p{N}]$/u.test(before) && /^\p{Lu}/u.test(after) ? ". " : " ") + after;
+}
+
+/** The part of the text that the previous guess already had, in whole words. */
+function confirmed(previous, text) {
+  const words = text.split(" "), old = previous.split(" ");
+  const same = words.findIndex((word, i) => word !== old[i]);
+  return same < 0 ? text : words.slice(0, same).join(" ");
+}
+
+/** Returns a function that ends it. */
+async function showLive(context, microphone, result) {
+  const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
+  await context.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url));
+  const node = new AudioWorkletNode(context, "blocks", { channelCount: 1, channelCountMode: "explicit" });
+  const blocks = [], volumes = [];
+  let running = true;
+  node.port.onmessage = ({ data }) => {
+    blocks.push(data);
+    volumes.push(Math.sqrt(data.reduce((sum, s) => sum + s * s, 0) / data.length));
+  };
+  microphone.connect(node);
+  // It stays silent, but a node that leads nowhere is not run.
+  node.connect(context.destination);
+
+  const forget = (count) => {
+    blocks.splice(0, count);
+    volumes.splice(0, count);
+  };
+  (async () => {
+    let settled = "", previous = "", voice = 0;
+    while (running) {
+      await new Promise((resolve) => setTimeout(resolve, EVERY_MS));
+      if (!running || blocks.length < BLOCKS / 2) continue;
+      // The models make up words in silence, so after a phrase wait for a voice.
+      if (loudness(volumes) < voice / 12) {
+        if (blocks.length > BLOCKS) forget(blocks.length - BLOCKS);
+        continue;
+      }
+      const end = phraseEnd(volumes);
+      const samples = await atServerRate(end ? blocks.slice(0, end) : blocks, context.sampleRate);
+      const started = performance.now();
+      const text = await transcribe(samples);
+      if (!running) return;
+      if (performance.now() - started > TOO_SLOW_MS) {
+        result.wait(t.later);
+        break;
+      }
+      if (end) {
+        settled = join(settled, text);
+        previous = "";
+        if (text) voice = loudness(volumes.slice(0, end));
+        forget(end);
+        result.live(settled, "");
+        continue;
+      }
+      // Nothing said yet: keep only the last moments, speech may start in them.
+      if (!text && blocks.length > 6 * BLOCKS) forget(blocks.length - 2 * BLOCKS);
+      const sure = join(settled, confirmed(previous, text));
+      result.live(sure, join(settled, text).slice(sure.length));
+      previous = text;
+    }
+    stop();
+  })().catch(() => {
+    if (running) result.wait(t.later);
+    stop();
+  });
+
+  function stop() {
+    running = false;
+    node.port.onmessage = null;
+    node.disconnect();
+  }
+  return stop;
 }
 
 // --- Microphone
@@ -402,9 +566,18 @@ async function record() {
   }
   const context = new AudioContext();
   const meter = context.createAnalyser();
-  context.createMediaStreamSource(stream).connect(meter);
+  const microphone = context.createMediaStreamSource(stream);
+  microphone.connect(meter);
   const wave = new Float32Array(meter.fftSize);
   const chunks = [];
+  const time = new Date().toLocaleTimeString(language, { hour: "2-digit", minute: "2-digit" });
+  const name = `${t.recording} ${time}`;
+  const result = addResult(name);
+  result.wait(t.listening);
+  const live = showLive(context, microphone, result).catch(() => {
+    result.wait(t.later);
+    return () => {};
+  });
   const started = performance.now();
 
   recorder = new MediaRecorder(stream);
@@ -421,6 +594,7 @@ async function record() {
   const timer = setInterval(tick, 50);
   recorder.onstop = () => {
     clearInterval(timer);
+    live.then((stop) => stop());
     stream.getTracks().forEach((track) => track.stop());
     context.close();
     const type = recorder.mimeType;
@@ -428,8 +602,8 @@ async function record() {
     stage.classList.remove("recording");
     recordButton.textContent = t.record;
     clock.hidden = true;
-    const time = new Date().toLocaleTimeString(language, { hour: "2-digit", minute: "2-digit" });
-    add(new Blob(chunks, { type }), `${t.recording} ${time}`);
+    result.wait(t.waiting);
+    add(new Blob(chunks, { type }), name, result);
   };
   levels = [];
   tick();

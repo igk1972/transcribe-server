@@ -24,7 +24,8 @@ dictation.
    ```
 
    On Windows: `.\transcribe-server.exe --model gigaam-v4-e2e-rnnt-Q8_0.gguf`
-4. Open <http://127.0.0.1:18765/> to record speech or drop in an audio file.
+4. Open <http://127.0.0.1:18765/> to record speech or drop in an audio file. While
+   you record, the text appears as you speak.
 
 The macOS binaries are not notarized. If macOS refuses a downloaded one, run
 `xattr -d com.apple.quarantine transcribe-server`.

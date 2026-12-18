@@ -17,6 +17,8 @@ dictation.
    | [Parakeet TDT 0.6B v3](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf/resolve/main/parakeet-tdt-0.6b-v3-Q8_0.gguf) | 740 MB | 25 European | CC BY 4.0 |
    | [Whisper large v3 turbo](https://huggingface.co/handy-computer/whisper-large-v3-turbo-gguf/resolve/main/whisper-large-v3-turbo-Q8_0.gguf) | 886 MB | about 100; the slowest here | MIT |
 
+   Parakeet can [silently lose speech](#parakeet-loses-speech).
+
 3. Start the server in a terminal from that folder:
 
    ```sh
@@ -96,6 +98,17 @@ period is dropped from the text. `GET /v1/models` names the loaded model.
 
 In Orca: Settings → Voice → model "OpenAI-compatible", base URL
 `http://127.0.0.1:18765/v1`, any model name, no key.
+
+## Parakeet loses speech
+
+Parakeet TDT v3 can leave out a whole phrase of a long recording, or return no text
+for a short one, with no error
+([transcribe.cpp#71](https://github.com/handy-computer/transcribe.cpp/issues/71)).
+With a Parakeet model the server therefore splits recordings longer than 12 seconds
+at the quietest places and tries a piece again when its text comes back empty. This
+makes losses rarer but does not rule them out, and a second try can add words that
+nobody said. Check important transcripts against the recording or use another model.
+Other models get every recording whole.
 
 ## Start at login (macOS)
 

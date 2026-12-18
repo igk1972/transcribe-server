@@ -1,4 +1,5 @@
 mod audio;
+mod parakeet;
 
 use std::{
     env,
@@ -31,6 +32,7 @@ struct Server {
     session: Mutex<Session>,
     model_id: String,
     keep_period: bool,
+    is_parakeet: bool,
 }
 
 type ApiError = (StatusCode, Json<Value>);
@@ -70,12 +72,19 @@ impl Server {
             return Ok(String::new());
         }
         let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
-        let transcript = session.run(pcm, &RunOptions::default())?;
-        let text = transcript.text.trim();
-        let text = if self.keep_period {
-            text
+        let mut recognize = |pcm: &[f32]| -> transcribe_cpp::Result<String> {
+            let transcript = session.run(pcm, &RunOptions::default())?;
+            Ok(transcript.text.trim().to_owned())
+        };
+        let text = if self.is_parakeet {
+            parakeet::transcribe(pcm, recognize)?
         } else {
-            drop_final_period(text)
+            recognize(pcm)?
+        };
+        let text = if self.keep_period {
+            &text
+        } else {
+            drop_final_period(&text)
         };
         Ok(text.to_owned())
     }
@@ -192,6 +201,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         session: Mutex::new(model.session()?),
         model_id: model.variant(),
         keep_period,
+        is_parakeet: model.arch() == "parakeet",
     });
     // The first run compiles GPU shaders; do it before a request has to wait for it.
     server.transcribe(&vec![0.0; audio::SAMPLE_RATE as usize])?;
